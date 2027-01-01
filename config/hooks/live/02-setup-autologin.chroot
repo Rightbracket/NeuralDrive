@@ -21,13 +21,22 @@ if [ "$(tty)" = "/dev/tty1" ] && [ -z "$DISPLAY" ]; then
     if [ "$TERM" = "linux" ]; then
         stty sane 2>/dev/null
         clear
-        IP_ADDR=$(ip -4 route get 1 2>/dev/null | awk '{print $7; exit}')
+        # DHCP can still be negotiating when the console opens.
+        for attempt in 1 2 3 4 5 6; do
+            IP_ADDR=$(ip -4 route get 1 2>/dev/null | awk '{print $7; exit}')
+            [ -n "$IP_ADDR" ] && break
+            [ "$attempt" = 6 ] || sleep 1
+        done
         printf '\n NeuralDrive\n'
         printf ' %-14s %s\n' "IP:" "${IP_ADDR:-[no network]}"
         printf ' %-14s %s\n' "Dashboard:" "https://${IP_ADDR:-<IP>}/"
         printf ' %-14s %s\n' "API:" "https://${IP_ADDR:-<IP>}:8443/v1"
         printf ' %-14s %s\n' "SSH:" "ssh neuraldrive-admin@${IP_ADDR:-<IP>}"
         echo ""
+        if [ ! -e /etc/neuraldrive/first-boot-complete ]; then
+            echo "  Run neuraldrive-tui to set up persistence and your admin account."
+            echo ""
+        fi
         for SVC in ollama caddy webui system-api; do
             STATUS=$(systemctl is-active "neuraldrive-$SVC" 2>/dev/null || echo "unknown")
             printf ' %-14s %s\n' "$SVC" "$STATUS"

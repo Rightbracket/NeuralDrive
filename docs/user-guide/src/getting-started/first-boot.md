@@ -21,29 +21,20 @@ NeuralDrive follows a structured startup process:
 3. **systemd:** Starts core system services.
 4. **GPU Detect:** Automatically identifies NVIDIA, AMD, or Intel hardware and loads appropriate drivers.
 5. **Services:** Launches the internal API, system monitor, and web interface.
-6. **TUI:** Displays the final status screen.
-
-Once the boot process is complete, the console will display your system's IP address:
-`NeuralDrive is ready! Dashboard: https://192.168.x.x/`
+6. **Local console:** Displays service status and network addresses. If DHCP is still pending, use `ip -br address` to check the address later.
 
 ## First-Boot Wizard
 
-If the system has not been initialized, a Text User Interface (TUI) wizard will start automatically. The wizard runs as part of the TUI application, checking for a sentinel file on startup. You must complete these six steps to prepare your server:
+At the local shell prompt, run `neuraldrive-tui`. The TUI opens the wizard when setup is incomplete.
 
-1. **Welcome:** Introductory screen with hardware summary and system health check.
-2. **Storage/Persistence:** Detects your USB boot device and creates an ext4 persistence partition on unused space. This step also creates required directories under `/var/lib/neuraldrive/` (ollama, models, config, webui, logs).
-3. **Security:** Sets the administrator password and configures system credentials.
-4. **Network:** Configure your network connection, including Wi-Fi (if applicable) and IP assignment (DHCP or static).
-5. **Models:** Select initial LLM models to download based on your hardware capabilities.
-6. **Done:** Final completion summary and display of system credentials.
+1. Choose **Begin**.
+2. Check the displayed boot device before confirming partition creation. On a fresh USB drive, type `yes` to use the remaining space for persistence. Skipping storage without an existing persistence partition leaves changes temporary.
+3. Set and confirm the password for the Linux account `neuraldrive-admin`.
+4. Skip the wireless settings if you use Ethernet.
+5. Review the model setup instructions. Download models after setup.
+6. Save the displayed API key securely. If you created a partition, choose **Finish and reboot** to activate it. Otherwise choose **Finish**.
 
-### Re-running the Wizard
-
-If you need to reset your configuration, run `neuraldrive-tui --wizard` from the console. This command removes the sentinel file and forces the wizard to run again on the next TUI launch.
-
-### Write Down Your Credentials
-
-At the end of the wizard, your final credentials and the dashboard URL will be displayed. Record these immediately, as they are required for logging into the web dashboard.
+Use the API key for authenticated requests on port 8443. Open WebUI manages its own accounts separately from the Linux administrator and API key.
 
 ## System Initialization Files
 
