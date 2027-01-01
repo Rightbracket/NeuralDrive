@@ -8,7 +8,7 @@ User=neuraldrive-webui
 Group=neuraldrive-webui
 WorkingDirectory=/var/lib/neuraldrive/webui
 EnvironmentFile=/etc/neuraldrive/webui.env
-ExecStart=/usr/lib/neuraldrive/webui/venv/bin/open-webui serve
+ExecStart=/usr/lib/neuraldrive/webui/venv/bin/open-webui serve --host ${HOST} --port ${PORT}
 Restart=always
 RestartSec=5
 
