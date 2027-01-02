@@ -10,6 +10,8 @@ Open WebUI is installed into a Python virtual environment at `/usr/lib/neuraldri
 
 The service is managed by `neuraldrive-webui.service` and runs as the `neuraldrive-webui` user (UID 902).
 
+The build hook `04-install-python-apps.chroot` installs a pinned Open WebUI wheel with a minimal dependency list. When updating the wheel, compare the list with the new wheel metadata and test startup from a clean image. An active service can be restarting. Check the dashboard and its `/health` response through Caddy.
+
 ## Configuration (webui.env)
 
 Key configuration parameters are stored in `/etc/neuraldrive/webui.env`:

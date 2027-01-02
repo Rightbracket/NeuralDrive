@@ -15,19 +15,40 @@ ExecStart=
 ExecStart=-/sbin/agetty --autologin neuraldrive-admin --keep-baud 115200,57600,38400,9600 %I $TERM
 EOF
 
+# A private LAN can have an address without a default route.
+cat > /usr/lib/neuraldrive/local-ip.sh << 'IP'
+#!/bin/sh
+addr=$(ip -4 route get 1 2>/dev/null | awk '{for (i=1; i<NF; i++) if ($i=="src") {print $(i+1); exit}}')
+if [ -n "$addr" ]; then
+    echo "$addr"
+else
+    ip -o -4 addr show up scope global | awk 'NR==1 {split($4, a, "/"); print a[1]}'
+fi
+IP
+chmod 755 /usr/lib/neuraldrive/local-ip.sh
+
 cat >> /home/neuraldrive-admin/.profile << 'PROFILE'
 
 if [ "$(tty)" = "/dev/tty1" ] && [ -z "$DISPLAY" ]; then
     if [ "$TERM" = "linux" ]; then
         stty sane 2>/dev/null
         clear
-        IP_ADDR=$(ip -4 route get 1 2>/dev/null | awk '{print $7; exit}')
+        # DHCP can still be negotiating when the console opens.
+        for attempt in 1 2 3 4 5 6; do
+            IP_ADDR=$(/usr/lib/neuraldrive/local-ip.sh)
+            [ -n "$IP_ADDR" ] && break
+            [ "$attempt" = 6 ] || sleep 1
+        done
         printf '\n NeuralDrive\n'
         printf ' %-14s %s\n' "IP:" "${IP_ADDR:-[no network]}"
         printf ' %-14s %s\n' "Dashboard:" "https://${IP_ADDR:-<IP>}/"
         printf ' %-14s %s\n' "API:" "https://${IP_ADDR:-<IP>}:8443/v1"
         printf ' %-14s %s\n' "SSH:" "ssh neuraldrive-admin@${IP_ADDR:-<IP>}"
         echo ""
+        if [ ! -e /etc/neuraldrive/first-boot-complete ]; then
+            echo "  Run neuraldrive-tui to set up persistence and your admin account."
+            echo ""
+        fi
         for SVC in ollama caddy webui system-api; do
             STATUS=$(systemctl is-active "neuraldrive-$SVC" 2>/dev/null || echo "unknown")
             printf ' %-14s %s\n' "$SVC" "$STATUS"
@@ -47,7 +68,7 @@ PROFILE
 
 cat > /usr/lib/neuraldrive/show-ip.sh << 'IPSCRIPT'
 #!/bin/bash
-IP_ADDR=$(ip -4 route get 1 2>/dev/null | awk '{print $7; exit}')
+IP_ADDR=$(/usr/lib/neuraldrive/local-ip.sh)
 echo ""
 echo "============================================"
 echo "  NeuralDrive is ready!"

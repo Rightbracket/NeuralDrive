@@ -36,6 +36,8 @@ nftables
 openssh-server
 avahi-daemon
 fail2ban
+# The sshd jail reads the journal. Recommended packages are disabled.
+python3-systemd
 
 # Python (required for TUI, API, and management tools)
 python3

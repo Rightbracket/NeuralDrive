@@ -11,7 +11,6 @@ from textual.widgets import Button, Input, Static
 
 from utils import config
 
-SENTINEL = "/etc/neuraldrive/first-boot-complete"
 CREDENTIALS_PATH = "/etc/neuraldrive/credentials.conf"
 API_KEY_PATH = "/etc/neuraldrive/api.key"
 # Caddy reads the API key from this env file via systemd EnvironmentFile.
@@ -22,16 +21,6 @@ API_KEY_PATH = "/etc/neuraldrive/api.key"
 CADDY_ENV_PATH = "/etc/neuraldrive/caddy.env"
 PERSISTENT_CREDENTIALS_PATH = "/var/lib/neuraldrive/config/credentials.conf"
 PERSISTENT_API_KEY_PATH = "/var/lib/neuraldrive/config/api.key"
-SUDOERS_PATH = "/etc/sudoers.d/neuraldrive-admin"
-# State directory where the wizard stashes admin-customized /etc files that
-# live OUTSIDE union persistence entries (notably /etc/shadow's
-# neuraldrive-admin line and /etc/sudoers.d/neuraldrive-admin). The
-# `neuraldrive-restore-system.service` oneshot replays these into /etc/ on
-# every boot. This directory itself IS in a union entry, so the stash
-# survives reboots.
-SYSTEM_STATE_DIR = "/var/lib/neuraldrive/system"
-SHADOW_STASH_PATH = f"{SYSTEM_STATE_DIR}/neuraldrive-admin.shadow"
-SUDOERS_STASH_PATH = f"{SYSTEM_STATE_DIR}/sudoers.d-neuraldrive-admin"
 # persistence.conf lists directories that live-boot mounts as overlayfs on
 # subsequent boots, with `<partition>/<entry-path>/rw` as the upperdir and
 # `…/work` as the workdir. Anything we pre-seed MUST go inside the matching
@@ -153,15 +142,19 @@ class FirstBootWizard(Screen):
 
         elif self._step == 5:
             self._generated_api_key = secrets.token_urlsafe(32)
-            title.update("Setup Complete")
+            title.update("Finish setup")
             body.update(
-                "NeuralDrive is ready.\n\n"
                 f"API Key: {self._generated_api_key}\n\n"
-                "This key is stored at /etc/neuraldrive/api.key\n"
-                "and on persistent storage when available.\n"
-                "Press Finish to start using NeuralDrive."
+                "Save this key. Setup stores it in /etc/neuraldrive/api.key.\n\n"
+                + (
+                    "Finishing setup will reboot to activate persistent storage."
+                    if self._fresh_persistence
+                    else "Press Finish to start using NeuralDrive."
+                )
             )
-            next_btn.label = "Finish ✓"
+            next_btn.label = (
+                "Finish and reboot" if self._fresh_persistence else "Finish"
+            )
 
         if inp.display:
             inp.focus()
@@ -597,52 +590,6 @@ class FirstBootWizard(Screen):
         except (subprocess.TimeoutExpired, FileNotFoundError) as e:
             return f"Failed to write {path}: {e}"
 
-    def _stash_system_files(self) -> str | None:
-        """Stash admin-customized /etc files into /var/lib/neuraldrive/system/.
-
-        Files that live outside our `union` persistence entries (notably
-        /etc/shadow's neuraldrive-admin line and /etc/sudoers.d/neuraldrive-admin)
-        would otherwise revert to the squashfs-baked default on every reboot.
-        The companion `neuraldrive-restore-system.service` oneshot copies them
-        back into /etc/ early in the next boot.
-
-        Returns None on success, error message on failure.
-        """
-        proc = subprocess.run(
-            ["sudo", "mkdir", "-p", SYSTEM_STATE_DIR],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if proc.returncode != 0:
-            return f"mkdir {SYSTEM_STATE_DIR} failed: {proc.stderr.strip()}"
-
-        # Extract the neuraldrive-admin line from /etc/shadow.
-        proc = subprocess.run(
-            ["sudo", "grep", "^neuraldrive-admin:", "/etc/shadow"],
-            capture_output=True,
-            text=True,
-            timeout=5,
-        )
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return "could not read neuraldrive-admin entry from /etc/shadow"
-        err = self._sudo_write(SHADOW_STASH_PATH, proc.stdout, "0640")
-        if err:
-            return err
-
-        # Stash the sudoers file (whole-file; we own it entirely).
-        if os.path.exists(SUDOERS_PATH):
-            proc = subprocess.run(
-                ["sudo", "cp", "-a", SUDOERS_PATH, SUDOERS_STASH_PATH],
-                capture_output=True,
-                text=True,
-                timeout=5,
-            )
-            if proc.returncode != 0:
-                return f"cp {SUDOERS_PATH} -> {SUDOERS_STASH_PATH} failed: {proc.stderr.strip()}"
-
-        return None
-
     def _write_caddy_env_and_reload(self, api_key: str) -> str | None:
         """Update /etc/neuraldrive/caddy.env with the new API key and reload Caddy.
 
@@ -732,7 +679,9 @@ class FirstBootWizard(Screen):
                     timeout=5,
                 )
                 if proc.returncode != 0:
-                    return f"mkdir {os.path.dirname(dest)} failed: {proc.stderr.strip()}"
+                    return (
+                        f"mkdir {os.path.dirname(dest)} failed: {proc.stderr.strip()}"
+                    )
                 proc = subprocess.run(
                     ["sudo", "cp", "-a", path, dest],
                     capture_output=True,
@@ -812,13 +761,6 @@ class FirstBootWizard(Screen):
             error_widget.update("\n".join(errors))
             return
 
-        # All config writes succeeded — now write sentinel and strip NOPASSWD
-        err = self._sudo_write(SENTINEL, "")
-        if err:
-            error_widget = self.query_one("#wiz-error", Static)
-            error_widget.update(f"Failed to write sentinel: {err}")
-            return
-
         # If persistence was just created this session, mirror all
         # wizard-written state into the persistence partition's union upperdirs
         # NOW, before the user reboots. On this boot those files live in the
@@ -827,7 +769,6 @@ class FirstBootWizard(Screen):
         # populate it here. See _mirror_to_persistence_upper docstring.
         if self._fresh_persistence:
             mirror_paths = [
-                SENTINEL,
                 API_KEY_PATH,
                 CREDENTIALS_PATH,
                 CADDY_ENV_PATH,
@@ -848,83 +789,30 @@ class FirstBootWizard(Screen):
                     )
                     return
 
-        # Remove NOPASSWD LAST — after all other sudo operations are done,
-        # since removing it makes subsequent sudo calls require a TTY password prompt
-        if self._admin_password:
-            try:
-                result = subprocess.run(
-                    ["sudo", "cat", SUDOERS_PATH],
-                    capture_output=True,
-                    text=True,
-                    timeout=5,
-                )
-                if result.returncode == 0 and "NOPASSWD:" in result.stdout:
-                    new_content = result.stdout.replace("NOPASSWD:", "")
-                    err = self._sudo_write(SUDOERS_PATH, new_content, "0440")
-                    # Note: sudoers.d/neuraldrive-admin is NOT in a union
-                    # persistence entry, so we cannot mirror it directly into
-                    # the persistence upperdir. Instead, _stash_system_files
-                    # (below) stashes it to /var/lib/neuraldrive/system/, and
-                    # neuraldrive-restore-system.service replays it on every
-                    # boot. Sudoers strip failures here are non-fatal —
-                    # sentinel+config are already written and the wizard is
-                    # functionally complete.
-                    if err:
-                        pass
-            except (subprocess.TimeoutExpired, FileNotFoundError):
-                pass
+        # Finish before marking the wizard complete. A fresh partition needs
+        # a reboot, explicitly confirmed by the final button above.
+        mode = "fresh" if self._fresh_persistence else "live"
+        try:
+            subprocess.run(
+                ["sudo", "-n", "/usr/lib/neuraldrive/finish-setup.sh", mode],
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+        except subprocess.CalledProcessError as exc:
+            self.query_one("#wiz-error", Static).update(
+                f"Could not finish setup: {exc.stderr.strip()}"
+            )
+            return
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            self.query_one("#wiz-error", Static).update(
+                f"Could not finish setup: {exc}"
+            )
+            return
 
-        # Stash /etc files that live OUTSIDE union persistence entries so the
-        # neuraldrive-restore-system.service can replay them on every boot.
-        # Must run AFTER chpasswd (above) and AFTER the NOPASSWD strip (just
-        # above) so we capture the final state. The stash directory itself
-        # lives in /var/lib/neuraldrive/system, which IS in a union entry, so
-        # the stash survives reboots.
-        if self._admin_password:
-            err = self._stash_system_files()
-            if err:
-                # Non-fatal: surface a warning but don't roll back the wizard.
-                # The password is set in /etc/shadow on this boot; the user
-                # will hit the loss-on-reboot bug but can manually `passwd`
-                # again from the TUI/console.
-                error_widget = self.query_one("#wiz-error", Static)
-                error_widget.update(
-                    f"Warning: could not stash system files: {err}\n"
-                    "Your password will be lost on reboot. "
-                    "Run the wizard again or `sudo passwd` from the console."
-                )
-            elif self._fresh_persistence:
-                # Mirror the freshly-stashed system files into the
-                # persistence upperdir so the restore service finds them
-                # after the forced reboot.
-                for p in (SHADOW_STASH_PATH, SUDOERS_STASH_PATH):
-                    if os.path.exists(p):
-                        self._mirror_to_persistence_upper(p)
-
-        # All mirroring done — release the staging mount of the persistence
-        # partition. live-boot will mount it the proper way (with overlays) on
-        # the next boot. Failure here is non-fatal: the kernel releases it on
-        # reboot anyway.
-        if self._persistence_staging_mount:
-            try:
-                subprocess.run(
-                    ["sudo", "umount", self._persistence_staging_mount],
-                    capture_output=True,
-                    timeout=10,
-                )
-            except (subprocess.TimeoutExpired, FileNotFoundError):
-                pass
-            self._persistence_staging_mount = None
-
-        self.app.pop_screen()
-
-        # If persistence was created this session, the union overlays aren't
-        # active yet — they only activate on the next boot. Force a reboot now
-        # so the user lands in a coherent state where the partition actually
-        # holds their data. Skipping this step is what caused the original
-        # data-loss bug (writes during this boot landed in the tmpfs overlay).
-        if self._fresh_persistence:
-            self.app.push_screen(_RebootPromptScreen())
+        if not self._fresh_persistence:
+            self.app.pop_screen()
 
     def action_cancel_wizard(self) -> None:
         # Forbid skipping when persistence was just created — the user MUST
@@ -933,40 +821,3 @@ class FirstBootWizard(Screen):
         if self._fresh_persistence:
             return
         self.app.pop_screen()
-
-
-class _RebootPromptScreen(Screen):
-    """Forced reboot prompt shown after creating a fresh persistence partition.
-
-    Cannot be dismissed: skipping here would leave the user in a half-state
-    where writes go to the ephemeral overlay and the persistence partition's
-    overlays are dormant. Until live-boot activates the overlays on next boot,
-    nothing the user does will persist.
-    """
-
-    BINDINGS = []
-
-    def compose(self) -> ComposeResult:
-        with Center(id="wizard-container"):
-            with Vertical(id="wizard-box"):
-                yield Static("Reboot Required", id="wiz-title")
-                yield Static(
-                    "Persistence partition created.\n\n"
-                    "A reboot is required to activate it. Until then, any data\n"
-                    "written to /var/lib/neuraldrive lives in temporary memory\n"
-                    "and will be lost.\n\n"
-                    "Press Enter to reboot now.",
-                    id="wiz-body",
-                )
-                yield Static("", id="wiz-error")
-                yield Button("Reboot Now", id="reboot-now", classes="primary")
-
-    def on_mount(self) -> None:
-        self.query_one("#reboot-now", Button).focus()
-
-    def on_button_pressed(self, event: Button.Pressed) -> None:
-        if event.button.id == "reboot-now":
-            try:
-                subprocess.Popen(["sudo", "systemctl", "reboot"])
-            except (FileNotFoundError, OSError) as e:
-                self.query_one("#wiz-error", Static).update(f"Reboot failed: {e}")
